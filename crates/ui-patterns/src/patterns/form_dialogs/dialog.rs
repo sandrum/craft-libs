@@ -82,6 +82,10 @@ pub enum ParamLayout {
     /// A document dialog, as production's: the captions at the row start with their control right after them, the
     /// option groups shaded, the preview pane under the rows and the buttons across the foot.
     Document,
+    /// A workspace: the preview pane fills the dialog's room beside the rows, which keep their own width in a column at
+    /// the end edge, and the view opens fitting the whole picture. A dialog that previews has its buttons in a column
+    /// beside the body. For a dialog judged on the whole image in a large, resizable frame (Photoshop's Lens Blur).
+    Workspace,
 }
 
 impl ParamLayout {
@@ -94,7 +98,7 @@ impl ParamLayout {
     fn sliders(self) -> SliderFieldLayout {
         match self {
             ParamLayout::Stacked => SliderFieldLayout::Stacked,
-            ParamLayout::Beside | ParamLayout::Below | ParamLayout::Document => SliderFieldLayout::Inline,
+            ParamLayout::Beside | ParamLayout::Below | ParamLayout::Document | ParamLayout::Workspace => SliderFieldLayout::Inline,
         }
     }
 
@@ -942,6 +946,10 @@ impl<'a> ParamDialog<'a> {
                 cx.pass_canvas_gesture(canvas, CanvasGesture::PRIMARY);
             }
             live = cx.memory::<Live>().clone();
+            // A workspace opens on the whole picture.
+            if cx.first() && layout == ParamLayout::Workspace {
+                live.view = PreviewView::fitting();
+            }
             // Only a `Ready` preview has a picture to centre on.
             if let (Some(point), Some(PreviewState::Ready(texture))) = (centre, &preview) {
                 live.view = live.view.centred_on(point, texture.size);
@@ -957,7 +965,7 @@ impl<'a> ParamDialog<'a> {
             let mut show_rows = |ui: &mut Ui, values: &mut DialogFields| rows = body.show(ui, &mut shown_tab, values);
             // A measuring run paints nothing, so it leaves the overlay, which runs once, to the real run.
             let overlay = if crate::runtime::measure::active(ui.ctx()) { None } else { preview_overlay.take() };
-            let mut extras = PaneExtras { pager: preview_pager.clone(), overlay, tint: preview_tint };
+            let mut extras = PaneExtras { pager: preview_pager.clone(), overlay, tint: preview_tint, aspect: None };
             match (&preview, layout) {
                 (Some(state), ParamLayout::Beside) => {
                     Row::new().show(ui, |ui, _| {
@@ -965,6 +973,14 @@ impl<'a> ParamDialog<'a> {
                         Stack::new().show(ui, |ui, _| {
                             shown_preview = show_preview(ui, &preview_label, state, &mut extras, click_centres, ZoomRow::Above, &mut live);
                         });
+                    });
+                }
+                (Some(state), ParamLayout::Workspace) => {
+                    Row::new().fill().show(ui, |ui, _| {
+                        Stack::new().fill().show(ui, |ui, _| {
+                            shown_preview = show_workspace_preview(ui, &preview_label, state, &mut extras, click_centres, &mut live);
+                        });
+                        Stack::new().show(ui, |ui, _| show_rows(ui, values));
                     });
                 }
                 (Some(state), ParamLayout::Document) => {
@@ -1523,6 +1539,8 @@ struct PaneExtras<'p> {
     /// Taken by the run that paints: it runs once.
     overlay: Option<PaneOverlay<'p>>,
     tint: Option<DataColor>,
+    /// The pane's width over its height, when the layout shapes it (a workspace's pane fills its room).
+    aspect: Option<f32>,
 }
 
 /// What the preview pane reported in a pass.
@@ -1596,6 +1614,24 @@ fn show_host_notes(ui: &mut Ui, notes: &[Label], keys: &[(usize, Arc<str>)]) {
     }
 }
 
+/// The zoom row's height under a workspace's pane, kept out of the room the pane fills.
+const WORKSPACE_ZOOM_ROW: f32 = 40.0;
+
+/// A workspace's pane and the zoom row under it: the pane takes the room's width and its height less the zoom row's.
+fn show_workspace_preview(
+    ui: &mut Ui,
+    label: &Label,
+    state: &PreviewState,
+    extras: &mut PaneExtras<'_>,
+    click_centres: bool,
+    live: &mut Live,
+) -> ShownPreview {
+    let room = ui.available_size();
+    let height = room.y - WORKSPACE_ZOOM_ROW;
+    extras.aspect = (room.x.is_finite() && height.is_finite() && room.x > 0.0 && height > 0.0).then(|| room.x / height);
+    show_preview(ui, label, state, extras, click_centres, ZoomRow::Below, live)
+}
+
 /// The pane, the zoom row where `zoom_row` puts it and the pager centred under them. Only a `Ready` picture has a zoom
 /// row above the pane, and a centre: a pending or failed preview has nothing to zoom (the row under it shows always).
 fn show_preview(
@@ -1613,6 +1649,9 @@ fn show_preview(
     };
     let above = (picture.is_some() && zoom_row == ZoomRow::Above).then(|| PreviewZoom::new(&live.view).show(ui));
     let mut pane = PreviewPane::state(label.clone(), state.clone(), &live.view).click_centres(click_centres);
+    if let Some(aspect) = extras.aspect {
+        pane = pane.aspect(aspect);
+    }
     if let Some(tint) = extras.tint {
         pane = pane.tint(tint);
     }
